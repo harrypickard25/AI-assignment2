@@ -3,131 +3,177 @@ import pandas as pd
 import requests
 import torch
 
-
-minVotesReliable = 100 
-maxMarginReliable = 0.25   
-
 file = open("log.txt", "a")
 ignoreList = []
 def getValueFromContent(content,value,booleonValue):
     if booleonValue:
-        return str(string_content.split(f"'{value}': ")[1].split(",")[0])
+        return str(content.split(f"'{value}': ")[1].split(",")[0])
     else:
-        return str(string_content.split(f"'{value}': '")[1].split("'")[0])
+        return str(content.split(f"'{value}': '")[1].split("'")[0])
 
-urls = [["https://title-ratings.netlify.app/page-pagenum.json",1],["https://title-basics.netlify.app/page-pagenum.json",1]]
-for url in urls:
-    records = []
-    for page in range(1, url[1] + 1):
-        print(str(page))
-        response = requests.get(url[0].replace("pagenum",str(page)), timeout=30)
-        response.raise_for_status()
-        for content in response.json():
-            string_content = str(content)
-            file.write(str(content) + "\n")
-            currentID = getValueFromContent(content,"tconst", False)
-            if urls.index(url) == 0:
-                currentNumVotes = int(getValueFromContent(content,"numVotes",False))
-                file.write(f"numvotes: {str(currentNumVotes)} id: {str(currentID)}\n\n\n")
-                if currentNumVotes < 50:
-                    ignoreList+=[currentID]
-                    file.write("\nignoring bc less than 50 votes\n\n\n\n")
-                else:
-                    records+=[content]
-            else:
-                print(str(content))
-                currentAdult = getValueFromContent(content,"isAdult",True)
-                if currentID not in ignoreList and currentAdult!=str(1):
-                    records+=[content]
-            # records.extend(response.json())
-        file.write(str(records))
-    if urls.index(url) == 1:
-        ratings = pd.DataFrame(records)
-    else:
-        basics = pd.DataFrame(records)
-
-
-merged = basics.merge(ratings, on="tconst", how="inner")
-
-df = merged.copy()
-df["startYear"] = pd.to_numeric(df["startYear"], errors="coerce")
-df["averageRating"] = pd.to_numeric(df["averageRating"], errors="coerce")
-df["numVotes"] = pd.to_numeric(df["numVotes"], errors="coerce").fillna(0)
-df = df.dropna(subset=["startYear", "averageRating"])
-df["startYear"] = df["startYear"].astype(int)
-
-# print(f"Basics titles loaded: {basics_count}")
-# print(f"Titles matched to ratings: {len(merged)}")
-# print(f"Titles used after cleaning: {len(df)}\n")
-
-tensorYears = torch.tensor(df["startYear"].values, dtype=torch.long)
-tensorRating = torch.tensor(df["averageRating"].values, dtype=torch.float32)
-tensorVotes = torch.tensor(df["numVotes"].values, dtype=torch.float32)
-
-
-def group_stats(values, keys):
-    unique_keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
-    n_groups = len(unique_keys)
-    counts = torch.bincount(inverse, minlength=n_groups).float()
-    sums = torch.zeros(n_groups).scatter_add_(0, inverse, values)
-    sq_sums = torch.zeros(n_groups).scatter_add_(0, inverse, values ** 2)
+def groupStats(values, keys):
+    uniqueKeys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
+    nGroups = len(uniqueKeys)
+    counts = torch.bincount(inverse, minlength=nGroups).float()
+    sums = torch.zeros(nGroups).scatter_add_(0, inverse, values)
+    sqSums = torch.zeros(nGroups).scatter_add_(0, inverse, values ** 2)
     means = sums / counts
 
-    variance = (sq_sums - counts * means ** 2) / (counts - 1).clamp(min=1)
+    variance = (sqSums - counts * means ** 2) / (counts - 1).clamp(min=1)
     variance = variance.clamp(min=0)
     std = torch.sqrt(variance)
     std = torch.where(counts > 1, std, torch.full_like(std, float("nan")))
 
-    std_error = std / torch.sqrt(counts)
-    margin = 1.96 * std_error 
+    stdError = std / torch.sqrt(counts)
+    margin = 1.96 * stdError
 
-    return unique_keys, counts, means, margin
+    return uniqueKeys, counts, means, margin
 
-decades = tensorYears // 10 * 10
-decade_keys, decade_counts, decade_means, decade_margin = group_stats(tensorRating, decades)
+shortsIDs, moviesIDs = [],[]
+urls = [["https://title-basics.netlify.app/page-pagenum.json",50],["https://title-ratings.netlify.app/page-pagenum.json",32]]
+for url in urls:
+    records = []
+    shortsData, moviesData = [],[]
+    for page in range(1, url[1] + 1):
+        print(f"Page {str(page)}/{str(url[1])} processed")
+        response = requests.get(url[0].replace("pagenum",str(page)), timeout=30)
+        response.raise_for_status()
+        for content in response.json():
+            stringContent = str(content)
+            file.write(str(content) + "\n")
+            currentID = getValueFromContent(stringContent,"tconst", False)
+            if urls.index(url) == 0:
+                currentAdult = getValueFromContent(stringContent,"isAdult",True)
+                currentTitle = getValueFromContent(stringContent,"titleType",False)
+                file.write("titletype " + str(currentTitle) + "\n\n")
+                if currentAdult==str(0):
+                    if currentTitle == "short":
+                        shortsData+=[content]
+                        shortsIDs+=[currentID]
+                    elif currentTitle == "movie":
+                        moviesData+=[content]
+                        moviesIDs+=[currentID]
+                else:
+                    ignoreList+=[currentID]
+            else:
+                currentNumVotes = int(getValueFromContent(stringContent,"numVotes",False))
+                file.write(f"numvotes: {str(currentNumVotes)} id: {str(currentID)}\n\n\n")
+                if currentNumVotes > 50 and content not in ignoreList:
+                    # moviesData+=[content]
+                    if currentID in shortsIDs:
+                        shortsData+=[content]
+                    # moviesData+=[content]
+                    if currentID in moviesIDs:
+                        moviesData+=[content]
+            # records.extend(response.json())
+        file.write(str(records))
+    if urls.index(url) == 1:
+        shortsRatings = pd.DataFrame(shortsData)
+        moviesRatings = pd.DataFrame(moviesData)
+    else:
+        shortsBasics = pd.DataFrame(shortsData)
+        moviesBasics = pd.DataFrame(moviesData)
 
-year_keys, year_counts, year_means, year_margin = group_stats(tensorRating, tensorYears)
-_, year_votes_sum, _, _ = group_stats(tensorVotes, tensorYears)
 
-year_decades = year_keys // 10 * 10
-idx = torch.searchsorted(decade_keys, year_decades)
-decade_mean_for_year = decade_means[idx]
-diff = year_means - decade_mean_for_year
 
-significant = diff.abs() > year_margin
+moviesMerged = moviesBasics.merge(moviesRatings, on="tconst", how="inner")
+shortsMerged = shortsBasics.merge(shortsRatings, on="tconst", how="inner")
 
-reliable = (year_counts >= minVotesReliable) & (year_margin <= maxMarginReliable)
+shortsDF = shortsMerged.copy()
+moviesDF = moviesMerged.copy()
+titleTypes = [shortsDF,moviesDF]
+counter = 0
+for dfType in titleTypes:
+    counter+=1
+    dfType["startYear"] = pd.to_numeric(dfType["startYear"], errors="coerce")
+    dfType["averageRating"] = pd.to_numeric(dfType["averageRating"], errors="coerce")
+    dfType["numVotes"] = pd.to_numeric(dfType["numVotes"], errors="coerce").fillna(0)
+    dfType = dfType.dropna(subset=["startYear", "averageRating"])
+    dfType["startYear"] = dfType["startYear"].astype(int)
+    tensorYears = torch.tensor(dfType["startYear"].values, dtype=torch.long)
+    tensorRating = torch.tensor(dfType["averageRating"].values, dtype=torch.float32)
+    tensorVotes = torch.tensor(dfType["numVotes"].values, dtype=torch.float32)
 
-decade_summary = pd.DataFrame({
-    "decade": decade_keys.numpy(),
-    "films": decade_counts.numpy().astype(int),
-    "decade_avg_rating": decade_means.numpy().round(3),
-    "margin_of_error": decade_margin.numpy().round(3),
-})
+    decades = tensorYears // 10 * 10
+    decadeKeys, decadeCounts, decadeMeans, decadeMargin = groupStats(tensorRating, decades)
 
-year_labels = np.where(diff.numpy() > 0, "higher",
-              np.where(diff.numpy() < 0, "lower", "equal"))
+    yearKeys, yearCounts, yearMeans, yearMargin = groupStats(tensorRating, tensorYears)
+    _, yearVotesSum, _, _ = groupStats(tensorVotes, tensorYears)
 
-year_summary = pd.DataFrame({
-    "year": year_keys.numpy(),
-    "decade": year_decades.numpy(),
-    "films": year_counts.numpy().astype(int),
-    "total_votes": year_votes_sum.numpy().astype(int),
-    "year_avg_rating": year_means.numpy().round(3),
-    "margin_of_error": year_margin.numpy().round(3),
-    "decade_avg_rating": decade_mean_for_year.numpy().round(3),
-    "vs_decade": year_labels,
-    "difference_is_significant": significant.numpy(),
-    "reliability": np.where(reliable.numpy(), "reliable", "low"),
-})
+    yearDecades = yearKeys // 10 * 10
+    idx = torch.searchsorted(decadeKeys, yearDecades)
+    decadeMeanForYear = decadeMeans[idx]
+    diff = yearMeans - decadeMeanForYear
 
-print("Average rating per decade:")
-print(decade_summary.to_string(index=False))
+    significant = diff.abs() > yearMargin
+
+    reliable = (yearCounts >= 100) & (yearMargin <= 0.25)
+    if counter==1:
+        shortYearKeys = yearKeys
+        shortReliable = reliable
+        shortDecadeSummary = pd.DataFrame({
+            "decade": decadeKeys.numpy(),
+            "films": decadeCounts.numpy().astype(int),
+            "decadeAvgRating": decadeMeans.numpy().round(3),
+            "marginOfError": decadeMargin.numpy().round(3),
+        })
+
+        yearLabels = np.where(diff.numpy() > 0, "higher",
+                    np.where(diff.numpy() < 0, "lower", "equal"))
+
+        shortYearSummary = pd.DataFrame({
+            "year": yearKeys.numpy(),
+            "decade": yearDecades.numpy(),
+            "films": yearCounts.numpy().astype(int),
+            "totalVotes": yearVotesSum.numpy().astype(int),
+            "yearAvgRating": yearMeans.numpy().round(3),
+            "marginOfError": yearMargin.numpy().round(3),
+            "decadeAvgRating": decadeMeanForYear.numpy().round(3),
+            "vsDecade": yearLabels,
+            "differenceIsSignificant": significant.numpy(),
+            "reliability": np.where(reliable.numpy(), "reliable", "low"),
+        })
+    else:
+        movieYearKeys = yearKeys
+        movieReliable = reliable
+        movieDecadeSummary = pd.DataFrame({
+            "decade": decadeKeys.numpy(),
+            "films": decadeCounts.numpy().astype(int),
+            "decadeAvgRating": decadeMeans.numpy().round(3),
+            "marginOfError": decadeMargin.numpy().round(3),
+        })
+
+        yearLabels = np.where(diff.numpy() > 0, "higher",
+                    np.where(diff.numpy() < 0, "lower", "equal"))
+
+        movieYearSummary = pd.DataFrame({
+            "year": yearKeys.numpy(),
+            "decade": yearDecades.numpy(),
+            "films": yearCounts.numpy().astype(int),
+            "totalVotes": yearVotesSum.numpy().astype(int),
+            "yearAvgRating": yearMeans.numpy().round(3),
+            "marginOfError": yearMargin.numpy().round(3),
+            "decadeAvgRating": decadeMeanForYear.numpy().round(3),
+            "vsDecade": yearLabels,
+            "differenceIsSignificant": significant.numpy(),
+            "reliability": np.where(reliable.numpy(), "reliable", "low"),
+        })
+
+
+print(str(len(shortsDF)))
+print(str(len(moviesDF)))
+
+print("Average rating per decade for short films:")
+print(shortDecadeSummary.to_string(index=False))
 print("\nYearly averages compared with their decade:")
-print(year_summary.to_string(index=False))
-
+print(shortYearSummary.to_string(index=False))
 print("\nSummary of reliability:")
-print(f"Years marked reliable: {int(reliable.sum())} of {len(year_keys)}")
-# print(f"Years with significant differences from their decade: {int(significant.sum())} of {len(year_keys)}")
-print(str(len(ignoreList)))
-# print(f"Titles used after cleaning: {len(df)}\n")
+print(f"{int(shortReliable.sum())} of {len(shortYearKeys)} years are reliable (more than 50 films)")
+
+
+print("Average rating per decade for movies:")
+print(movieDecadeSummary.to_string(index=False))
+print("\nYearly averages compared with their decade:")
+print(movieYearSummary.to_string(index=False))
+print("\nSummary of reliability:")
+print(f"{int(movieReliable.sum())} of {len(movieYearKeys)} years are reliable (more than 50 films)")
